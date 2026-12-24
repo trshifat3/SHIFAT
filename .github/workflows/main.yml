@@ -1,0 +1,137 @@
+# Minimal Windows remote-session workflow.
+# Keeps the original Tailscale + RustDesk connection flow; removes the branded desktop payload.
+name: Windows Remote Session
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: 'Session duration after setup (15-300 minutes)'
+        required: true
+        default: '120'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-remote-session
+  cancel-in-progress: false
+
+jobs:
+  remote-session:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Prepare remote access script
+        run: |
+          $payload = @'
+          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
+          '@
+          $zip = Join-Path $env:RUNNER_TEMP "remote-session.zip"
+          [IO.File]::WriteAllBytes($zip, [Convert]::FromBase64String(($payload -replace '\s','')))
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne "6348465504c7014b51b2fb18e9f65658a7ac21518501e2e528d58f6aaf848f26") { throw "Remote-session package checksum mismatch." }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:GITHUB_WORKSPACE -Force
+          Remove-Item $zip -Force
+
+      - name: Validate settings and script
+        env:
+          MINUTES: ${{ inputs.session_minutes }}
+          TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
+        run: |
+          $minutes = 0
+          if (-not [int]::TryParse($env:MINUTES, [ref]$minutes) -or $minutes -lt 15 -or $minutes -gt 300) {
+            throw 'Session duration must be an integer from 15 to 300.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) { throw 'Add TAILSCALE_AUTH_KEY to repository secrets.' }
+          if ($env:RD_PASSWORD.Length -lt 12 -or $env:RD_PASSWORD -match '[\r\n]') { throw 'Add RUSTDESK_PASSWORD: at least 12 characters, no line breaks.' }
+          $script = Join-Path $env:GITHUB_WORKSPACE 'scripts/Setup-Remote.ps1'
+          if (-not (Test-Path $script)) { throw 'Remote setup script is missing.' }
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count) { throw ($errors | Out-String) }
+
+      - name: Connect Tailscale and RustDesk
+        timeout-minutes: 20
+        env:
+          TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: .\scripts\Setup-Remote.ps1
+
+      - name: Session - connect now
+        env:
+          MINUTES: ${{ inputs.session_minutes }}
+        run: |
+          Write-Host 'Windows remote session is ready.'
+          Write-Host "RustDesk direct address: $env:TAILSCALE_IP`:21118"
+          Write-Host 'Use the password stored in RUSTDESK_PASSWORD.'
+          $end = (Get-Date).AddMinutes([int]$env:MINUTES)
+          while ((Get-Date) -lt $end) {
+            $remaining = [math]::Ceiling(($end - (Get-Date)).TotalMinutes)
+            Write-Host "Session remaining: $remaining minutes. Download your files before the session ends."
+            Start-Sleep -Seconds ([math]::Min(60, [math]::Max(1, ($end - (Get-Date)).TotalSeconds)))
+          }
+
+      - name: Disconnect and clean up
+        if: always()
+        run: |
+          Stop-Service RustDesk -Force -ErrorAction SilentlyContinue
+          $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+          if (Test-Path $ts) { & $ts logout }
+          Write-Host 'Session ended. The hosted runner and its files are temporary.'
+          exit 0
