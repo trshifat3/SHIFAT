@@ -107,9 +107,10 @@ jobs:
           if ($errors.Count) { throw ($errors | Out-String) }
 
       # ============================================================
-      # CLEANUP STEP: remove unnecessary developer software
-      # Keeps: Chrome, Tailscale, RustDesk, PowerShell, .NET Runtime,
-      #        VC++ Redistributable, Git, 7-Zip, Edge (safety)
+      # CLEANUP STEP with per-app timeout
+      # - MSI: 90s timeout
+      # - Non-MSI: 60s timeout
+      # - No uninstall command -> skip
       # ============================================================
       - name: Clean up unnecessary preinstalled software
         shell: pwsh
@@ -145,6 +146,8 @@ jobs:
             '^Microsoft\.MacCatalyst',
             '^Microsoft\.Maui',
             '^Microsoft\.NET\.Sdk\.',
+            '^Microsoft \.NET [\d.]+ Templates',
+            '^Microsoft \.NET Hosting',
             '^Microsoft\.NET\.Runtime\.Emscripten',
             '^Microsoft\.NET\.Runtime\.Mono',
             '^Microsoft\.NET\.Runtime\.MonoAOTCompiler',
@@ -189,19 +192,24 @@ jobs:
             '^VS WCF Debugging',
             '^Windows Content Versioned',
             '^Windows Tools Versioned',
-            '^windows_toolscorepkg'
+            '^windows_toolscorepkg',
+            '^Microsoft Exchange Web Services',
+            '^Open XML SDK'
           )
 
           $uninstallKeys = @(
             'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
-            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
           )
 
           $apps = Get-ItemProperty $uninstallKeys -ErrorAction SilentlyContinue |
                   Where-Object { $_.DisplayName }
 
-          $removed = 0
-          $failed  = 0
+          $removed  = 0
+          $skipped  = 0
+          $timedOut = 0
+          $failed   = 0
 
           foreach ($app in $apps) {
             $match = $false
@@ -210,20 +218,41 @@ jobs:
             }
             if (-not $match) { continue }
 
+            if ([string]::IsNullOrWhiteSpace($app.UninstallString)) {
+              Write-Host "SKIP (no uninstall command): $($app.DisplayName)"
+              $skipped++
+              continue
+            }
+
             Write-Host "Removing: $($app.DisplayName)"
             try {
               if ($app.UninstallString -match 'msiexec') {
                 $product = $app.PSChildName
-                $p = Start-Process msiexec.exe -ArgumentList "/x $product /qn /norestart" -Wait -PassThru -NoNewWindow
-                if ($p.ExitCode -notin 0,3010,1605) {
-                  Write-Host "  msiexec exit code: $($p.ExitCode)"
+                $p = Start-Process msiexec.exe `
+                  -ArgumentList "/x $product /qn /norestart" `
+                  -PassThru -NoNewWindow
+                if (-not $p.WaitForExit(90000)) {
+                  Write-Host "  TIMEOUT (90s) - killing msiexec"
+                  try { $p.Kill() } catch { }
+                  $timedOut++
+                } else {
+                  $removed++
                 }
               }
-              elseif ($app.UninstallString) {
-                $cmd = $app.UninstallString.Trim('"')
-                Start-Process cmd.exe -ArgumentList "/c `"$cmd`" /S /quiet /norestart" -Wait -NoNewWindow
+              else {
+                $argLine = "/c $($app.UninstallString) /S /quiet /norestart"
+                $p = Start-Process cmd.exe `
+                  -ArgumentList $argLine `
+                  -PassThru -NoNewWindow
+                if (-not $p.WaitForExit(60000)) {
+                  Write-Host "  TIMEOUT (60s) - killing command"
+                  try { $p.Kill() } catch { }
+                  $timedOut++
+                } else {
+                  $removed++
+                }
               }
-              $removed++
+              Start-Sleep -Seconds 2
             }
             catch {
               Write-Host "  Failed: $($_.Exception.Message)"
@@ -231,13 +260,15 @@ jobs:
             }
           }
 
-          Write-Host "Cleanup done. Removed: $removed, Failed: $failed"
+          Write-Host "=========================================="
+          Write-Host "Cleanup summary:"
+          Write-Host "  Removed  : $removed"
+          Write-Host "  TimedOut : $timedOut (killed after timeout)"
+          Write-Host "  Skipped  : $skipped (no uninstall command)"
+          Write-Host "  Failed   : $failed"
+          Write-Host "=========================================="
           exit 0
 
-      # ============================================================
-      # VERIFY: show what is still installed after cleanup
-      # (read the log to check that Chrome / RustDesk / Tailscale remain)
-      # ============================================================
       - name: Verify remaining software
         shell: pwsh
         run: |
@@ -254,7 +285,6 @@ jobs:
           $names | ForEach-Object { Write-Host $_ }
           Write-Host "===== END OF LIST ====="
 
-          # Safety check: make sure Chrome is still present
           if (-not ($names -match 'Google Chrome')) {
             Write-Host 'WARNING: Google Chrome is not detected after cleanup!'
           } else {
@@ -262,13 +292,6 @@ jobs:
           }
           exit 0
 
-      # ============================================================
-      # CUSTOM SOFTWARE INSTALL (you will edit this later)
-      # Chocolatey is available on windows-2022.
-      # Examples:
-      #   choco install vlc -y --no-progress
-      #   choco install adobe-reader -y --no-progress
-      # ============================================================
       - name: Install required software
         shell: pwsh
         run: |
